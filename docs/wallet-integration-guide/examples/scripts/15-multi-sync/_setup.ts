@@ -109,7 +109,9 @@ export async function setupMultiSyncTrade(
             `Expected at least 2 connected synchronizers (global + app), found ${allSynchronizers.length}`
         )
 
-    const globalSynchronizerId = await p1Sdk.ledger.state.globalSynchronizerId()
+    const globalSynchronizerId = allSynchronizers.find(
+        (s) => s.synchronizerAlias === 'global'
+    )?.synchronizerId
     const appSynchronizerId = allSynchronizers.find(
         (s) => s.synchronizerAlias === 'app-synchronizer'
     )?.synchronizerId

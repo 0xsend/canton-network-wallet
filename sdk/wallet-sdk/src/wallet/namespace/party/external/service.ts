@@ -10,6 +10,7 @@ import { CreatePartyOptions } from './types.js'
 import { SDKLogger } from '../../../logger/index.js'
 import { LedgerProvider, Ops } from '@canton-network/core-provider-ledger'
 import { AuthTokenProvider } from '@canton-network/core-wallet-auth'
+import { resolveGlobalSynchronizerId } from '../../state/client.js'
 
 export class ExternalPartyNamespace {
     private readonly logger: SDKLogger
@@ -32,7 +33,8 @@ export class ExternalPartyNamespace {
             this.resolveParticipantUids(
                 options?.confirmingParticipantEndpoints ?? []
             ),
-            options?.synchronizerId || this.findGlobalSynchronizer(),
+            options?.synchronizerId ||
+                resolveGlobalSynchronizerId(this.ctx.ledgerProvider),
         ]).then(
             ([
                 observingParticipantUids,
@@ -77,31 +79,6 @@ export class ExternalPartyNamespace {
             partyCreationPromise,
             options
         )
-    }
-
-    private async findGlobalSynchronizer() {
-        const connectedSynchronizers =
-            await this.ctx.ledgerProvider.request<Ops.GetV2StateConnectedSynchronizers>(
-                {
-                    method: 'ledgerApi',
-                    params: {
-                        resource: '/v2/state/connected-synchronizers',
-                        requestMethod: 'get',
-                        query: {},
-                    },
-                }
-            )
-
-        const global = connectedSynchronizers.connectedSynchronizers?.find(
-            (s) => s.synchronizerAlias === 'global'
-        )
-        if (!global) {
-            throw new Error(
-                'Global synchronizer not found among connected synchronizers'
-            )
-        }
-
-        return global.synchronizerId
     }
 
     /**
