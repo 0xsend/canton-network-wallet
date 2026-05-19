@@ -53,7 +53,7 @@ export function buildContractReadSpec(setup: MultiSyncSetup): ContractSpec[] {
         },
         {
             label: PARTY_HINT_TOKEN_ADMIN,
-            sdk: p3Sdk,
+            sdk: p2Sdk,
             templateIds: [`${TEST_TOKEN_PREFIX}:TokenRules`],
             parties: [tokenAdmin.partyId],
         },
@@ -137,17 +137,12 @@ export async function createTokenRulesAndMintForBob(
     setup: MultiSyncSetup,
     logger: Logger
 ): Promise<void> {
-    const {
-        p2Sdk,
-        p3Sdk,
-        bob,
-        tokenAdmin,
-        globalSynchronizerId,
-        appSynchronizerId,
-    } = setup
+    const { p2Sdk, bob, tokenAdmin, globalSynchronizerId, appSynchronizerId } =
+        setup
 
+    // tokenAdmin is hosted on P2; use p2Sdk for all tokenAdmin submissions
     await Promise.all([
-        p3Sdk.ledger
+        p2Sdk.ledger
             .prepare({
                 partyId: tokenAdmin.partyId,
                 commands: {
@@ -161,7 +156,7 @@ export async function createTokenRulesAndMintForBob(
             })
             .sign(tokenAdmin.keyPair.privateKey)
             .execute({ partyId: tokenAdmin.partyId }),
-        p3Sdk.ledger
+        p2Sdk.ledger
             .prepare({
                 partyId: tokenAdmin.partyId,
                 commands: {
@@ -177,7 +172,8 @@ export async function createTokenRulesAndMintForBob(
             .execute({ partyId: tokenAdmin.partyId }),
     ])
 
-    await p3Sdk.ledger
+    // Mint Token on app-synchronizer via P2 (sv/P3 is global-only)
+    await p2Sdk.ledger
         .prepare({
             partyId: tokenAdmin.partyId,
             commands: [
@@ -205,13 +201,14 @@ export async function createTokenRulesAndMintForBob(
         .sign(tokenAdmin.keyPair.privateKey)
         .execute({ partyId: tokenAdmin.partyId })
 
+    // Read tokenAdmin's contracts via P2 (P2 is connected to both synchronizers)
     const [tokenRulesContracts, adminTokenHoldings] = await Promise.all([
-        p3Sdk.ledger.acs.read({
+        p2Sdk.ledger.acs.read({
             templateIds: [`${TEST_TOKEN_PREFIX}:TokenRules`],
             parties: [tokenAdmin.partyId],
             filterByParty: true,
         }),
-        p3Sdk.ledger.acs.read({
+        p2Sdk.ledger.acs.read({
             templateIds: [`${TEST_TOKEN_PREFIX}:Token`],
             parties: [tokenAdmin.partyId],
             filterByParty: true,
@@ -228,7 +225,8 @@ export async function createTokenRulesAndMintForBob(
     if (!adminTokenCid)
         throw new Error('TokenAdmin Token holding not found after mint')
 
-    await p3Sdk.ledger
+    // Transfer Token to Bob on app-synchronizer via P2 (sv/P3 is global-only)
+    await p2Sdk.ledger
         .prepare({
             partyId: tokenAdmin.partyId,
             commands: [
@@ -508,7 +506,8 @@ export async function allocateTokenForBob(
             parties: [bob.partyId],
             filterByParty: true,
         }),
-        p3Sdk.ledger.acs.read({
+        // Read tokenAdmin's TokenRules via P2 (P2 is connected to both synchronizers)
+        p2Sdk.ledger.acs.read({
             templateIds: [`${TEST_TOKEN_PREFIX}:TokenRules`],
             parties: [tokenAdmin.partyId],
             filterByParty: true,
@@ -668,7 +667,7 @@ export async function aliceSelfTransferToApp(
     setup: MultiSyncSetup,
     logger: Logger
 ): Promise<void> {
-    const { p1Sdk, p3Sdk, alice, tokenAdmin, appSynchronizerId } = setup
+    const { p1Sdk, p2Sdk, alice, tokenAdmin, appSynchronizerId } = setup
 
     const [aliceTokens, tokenRulesContracts] = await Promise.all([
         p1Sdk.ledger.acs.read({
@@ -676,19 +675,31 @@ export async function aliceSelfTransferToApp(
             parties: [alice.partyId],
             filterByParty: true,
         }),
-        p3Sdk.ledger.acs.read({
+        // Read tokenAdmin's TokenRules via P2 (sv/P3 is global-only)
+        p2Sdk.ledger.acs.read({
             templateIds: [`${TEST_TOKEN_PREFIX}:TokenRules`],
             parties: [tokenAdmin.partyId],
             filterByParty: true,
         }),
     ])
-    const aliceTokenCid = aliceTokens[0]?.contractId
-    if (!aliceTokenCid)
+    const aliceToken = aliceTokens[0]
+    if (!aliceToken)
         throw new Error('Alice: Token holding not found after settlement')
     const tokenRules = tokenRulesContracts.find(
         (c) => c.synchronizerId === appSynchronizerId
     )
     if (!tokenRules) throw new Error('TokenRules not found on app-synchronizer')
+
+    // Reassign Alice's Token to app-synchronizer so she is a stakeholder there
+    // (required for SUBMITTER_ALWAYS_STAKEHOLDER rule on the target synchronizer)
+    if (aliceToken.synchronizerId !== appSynchronizerId) {
+        await p1Sdk.ledger.internal.reassign({
+            submitter: alice.partyId,
+            contractId: aliceToken.contractId,
+            source: aliceToken.synchronizerId,
+            target: appSynchronizerId,
+        })
+    }
 
     await p1Sdk.ledger
         .prepare({
@@ -713,7 +724,7 @@ export async function aliceSelfTransferToApp(
                                 executeBefore: new Date(
                                     Date.now() + MS_24_HOURS
                                 ).toISOString(),
-                                inputHoldingCids: [aliceTokenCid],
+                                inputHoldingCids: [aliceToken.contractId],
                                 meta: { values: {} },
                             },
                             extraArgs: {
@@ -737,9 +748,9 @@ export async function aliceSelfTransferToApp(
         .sign(alice.keyPair.privateKey)
         .execute({ partyId: alice.partyId })
 
+    // Mark as done — the TransferFactory_Transfer created a self-transfer offer (Alice→Alice)
     logger.info(
-        `Alice: ${TRADE_TOKEN_AMOUNT} TestToken self-transferred on app-synchronizer ` +
-            `(Canton auto-reassigned Alice's Token from global → app)`
+        `Alice: ${TRADE_TOKEN_AMOUNT} TestToken self-transferred on app-synchronizer`
     )
 }
 
@@ -747,7 +758,7 @@ export async function bobSelfTransferToApp(
     setup: MultiSyncSetup,
     logger: Logger
 ): Promise<void> {
-    const { p2Sdk, p3Sdk, bob, tokenAdmin, appSynchronizerId } = setup
+    const { p2Sdk, bob, tokenAdmin, appSynchronizerId } = setup
 
     const [bobTokens, tokenRulesContracts] = await Promise.all([
         p2Sdk.ledger.acs.read({
@@ -755,7 +766,8 @@ export async function bobSelfTransferToApp(
             parties: [bob.partyId],
             filterByParty: true,
         }),
-        p3Sdk.ledger.acs.read({
+        // Read tokenAdmin's TokenRules via P2 (sv/P3 is global-only)
+        p2Sdk.ledger.acs.read({
             templateIds: [`${TEST_TOKEN_PREFIX}:TokenRules`],
             parties: [tokenAdmin.partyId],
             filterByParty: true,
@@ -779,6 +791,16 @@ export async function bobSelfTransferToApp(
         ).createArgument?.holding?.amount
         if (!holdingAmount)
             throw new Error('Cannot read amount from Bob Token holding')
+
+        // Reassign Bob's Token to app-synchronizer so he is a stakeholder there
+        if (token.synchronizerId !== appSynchronizerId) {
+            await p2Sdk.ledger.internal.reassign({
+                submitter: bob.partyId,
+                contractId: token.contractId,
+                source: token.synchronizerId,
+                target: appSynchronizerId,
+            })
+        }
 
         await p2Sdk.ledger
             .prepare({
